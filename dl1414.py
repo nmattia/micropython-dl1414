@@ -34,14 +34,15 @@ class DL1414:
 
     """
 
-    def __init__(self, data_pins, addr_pins, wr_pin):
+    def __init__(self, data_pins: list, addr_pins: list, wr_pins: list):
         """
         Initialize the DL1414 display driver.
 
         Args:
             data_pins: List of 7 pins in order [D0, D1, D2, D3, D4, D5, D6] (LSB to MSB).
             addr_pins: List of 2 pins in order [A0, A1] (LSB to MSB).
-            wr_pin: The write enable pin (active low).
+            wr_pins: List of write enable pins (active low), one per display, ordered
+                left-to-right.
         """
         # Convert pin numbers to Pin objects if needed.
         if isinstance(data_pins[0], int):
@@ -54,58 +55,64 @@ class DL1414:
         else:
             self.addr_pins = list(addr_pins)
 
-        if isinstance(wr_pin, int):
-            self.wr_pin = Pin(wr_pin, Pin.OUT)
+        if isinstance(wr_pins[0], int):
+            self.wr_pins = [Pin(p, Pin.OUT) for p in wr_pins]
         else:
-            self.wr_pin = wr_pin
+            self.wr_pins = list(wr_pins)
 
-        self.wr_pin.value(1)  # Disable write (active low).
-        self.current_display = (
-            "    "  # Track current display state (4 spaces initially).
-        )
+        for pin in self.wr_pins:
+            pin.value(1)  # Disable write (active low).
 
-    def write_char(self, display_ix, char):
+        self.num_displays = len(self.wr_pins)
+        self.num_chars = self.num_displays * 4
+        self.current_display = " " * self.num_chars
+
+    def write_char(self, position: int, char: str):
         """
-        display_ix: from left to right, 3 2 1 0
-        char: the char to display
+        Write a single character to a global position across all displays.
+
+        Args:
+            position: Global character position (0 = leftmost character).
+            char: The character to display.
         """
+        display_index = position // 4
+        # Each chip addresses positions right-to-left (3 is leftmost, 0 is rightmost),
+        # so we invert the position within the display.
+        position_within_display = 3 - (position % 4)
+
+        wr_pin = self.wr_pins[display_index]
         char_dec = ord(char)
 
-        # at this point we expect !WR to be off (so WR is high)
-        assert self.wr_pin.value()
+        # At this point we expect !WR to be off (so WR is high).
+        assert wr_pin.value()
 
-        # set data pins
+        # Set data pins.
         for ix in range(0, 7):
-            self.data_pins[ix].value(
-                char_dec & (1 << ix)
-            )  # active takes 'truthy/falsy'
+            self.data_pins[ix].value(char_dec & (1 << ix))
 
-        # set address pins
-        self.addr_pins[0].value(display_ix & (1 << 0))  # LSB
-        self.addr_pins[1].value(display_ix & (1 << 1))  # MSB
+        # Set address pins.
+        self.addr_pins[0].value(position_within_display & (1 << 0))  # LSB
+        self.addr_pins[1].value(position_within_display & (1 << 1))  # MSB
 
-        # write!
-        self.wr_pin.value(0)  # enable write (active low)
-        time.sleep_us(1)  # pin needs to be held for a bit
-        self.wr_pin.value(1)  # disable write (active low)
+        # Write!
+        wr_pin.value(0)  # Enable write (active low).
+        time.sleep_us(1)  # Pin needs to be held for a bit.
+        wr_pin.value(1)  # Disable write (active low).
 
-    def write(self, text):
+    def write(self, text: str):
         """
         Write a string to the display.
 
-        The DL1414 has 4 character positions, numbered from left to right as 3, 2, 1, 0.
-        If the text is shorter than 4 characters, it will be left-padded with spaces.
-        If the text is longer than 4 characters, only the first 4 characters will be written.
+        If the text is shorter than the total display width, it will be left-padded with
+        spaces. If the text is longer, it will be truncated.
 
         Only characters that have changed since the last write will be sent to the display.
         """
-        # Pad or truncate to 4 characters.
-        text = ("%-4s" % text)[:4].upper()
+        text = text.ljust(self.num_chars)[:self.num_chars].upper()
 
         # Write only characters that have changed.
         for position, char in enumerate(text):
             if char != self.current_display[position]:
-                self.write_char(3 - position, char)
+                self.write_char(position, char)
 
-        # Update the current display state.
         self.current_display = text
